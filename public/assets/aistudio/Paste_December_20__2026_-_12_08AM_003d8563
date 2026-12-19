@@ -1,0 +1,913 @@
+```react
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import {
+  ShieldCheck,
+  Camera,
+  Upload,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Eye,
+  Plus,
+  Trash2,
+  FileSpreadsheet,
+  Banknote,
+  Sparkles,
+  RotateCcw,
+  Check,
+  Info,
+  ClipboardCheck,
+  BarChart3
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  PieChart,
+  Pie,
+  Cell,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  Legend
+} from 'recharts';
+
+// --- Constants & Color Palette ---
+const STORAGE_KEY = 'etb_cash_check_summary_v1';
+const DENOMINATIONS = [5, 10, 50, 100, 200];
+
+const DENOM_COLORS = {
+  200: { bg: 'bg-[#F5F3FF]', border: 'border-[#DDD6FE]', text: 'text-[#5B21B6]', accent: '#7C3AED', label: 'Two Hundred Birr' },
+  100: { bg: 'bg-[#ECFEFF]', border: 'border-[#A5F3FC]', text: 'text-[#0E7490]', accent: '#0891B2', label: 'One Hundred Birr' },
+  50: { bg: 'bg-[#ECFDF5]', border: 'border-[#A7F3D0]', text: 'text-[#047857]', accent: '#059669', label: 'Fifty Birr' },
+  10: { bg: 'bg-[#FFFBEB]', border: 'border-[#FDE68A]', text: 'text-[#B45309]', accent: '#D97706', label: 'Ten Birr' },
+  5: { bg: 'bg-[#EFF6FF]', border: 'border-[#BFDBFE]', text: 'text-[#1D4ED8]', accent: '#2563EB', label: 'Five Birr' }
+};
+
+const NOTE_SIZES = [
+  { id: 'full', label: 'Full Note (100%)', desc: 'Complete note, no missing pieces' },
+  { id: 'three_quarter', label: '3/4 or More', desc: 'Full exchange value if genuine' },
+  { id: 'half', label: 'Half (1/4 to 3/4)', desc: 'Half exchange value (50%)' },
+  { id: 'less_quarter', label: 'Less than 1/4', desc: 'No exchange value' }
+];
+
+const QUICK_PRESETS = [
+  {
+    id: 'preset-200-fit',
+    name: '200 ETB Fit',
+    badge: 'FIT',
+    badgeClass: 'bg-[#ECFDF5] text-[#059669] border-[#A7F3D0]',
+    denomination: 200,
+    size: 'full',
+    checks: { dirty: false, tear: false, hole: false, burnt: false, writing: false, uv: false },
+    defect: null
+  },
+  {
+    id: 'preset-100-torn',
+    name: '100 ETB Torn',
+    badge: 'UNFIT',
+    badgeClass: 'bg-[#FFF1F2] text-[#E11D48] border-[#FECDD3]',
+    denomination: 100,
+    size: 'full',
+    checks: { dirty: true, tear: true, hole: false, burnt: false, writing: false, uv: false },
+    defect: { label: 'Tear > 15mm', x: '62%', y: '18%', w: '14%', h: '42%', type: 'tear' }
+  },
+  {
+    id: 'preset-50-hole',
+    name: '50 ETB Hole',
+    badge: 'UNFIT',
+    badgeClass: 'bg-[#FFF1F2] text-[#E11D48] border-[#FECDD3]',
+    denomination: 50,
+    size: 'full',
+    checks: { dirty: false, tear: false, hole: true, burnt: false, writing: false, uv: false },
+    defect: { label: 'Hole > 10mm²', x: '43%', y: '40%', w: '14%', h: '24%', type: 'hole' }
+  },
+  {
+    id: 'preset-100-half',
+    name: '100 ETB Half Note',
+    badge: '50% EXCH',
+    badgeClass: 'bg-[#FFFBEB] text-[#D97706] border-[#FDE68A]',
+    denomination: 100,
+    size: 'half',
+    checks: { dirty: false, tear: false, hole: false, burnt: false, writing: false, uv: false },
+    defect: { label: 'Missing ~50%', x: '52%', y: '0%', w: '48%', h: '100%', type: 'missing' }
+  }
+];
+
+const INITIAL_LOGS = [
+  { id: '1041', time: '09:12 AM', denomination: 200, status: 'FIT', payout: 200, reason: 'Clean, intact note ready for recirculation.' },
+  { id: '1042', time: '09:24 AM', denomination: 100, status: 'UNFIT', payout: 100, reason: 'Tear longer than 15 mm and heavy dirt/stains.' },
+  { id: '1043', time: '09:38 AM', denomination: 100, status: 'EXCHANGEABLE', payout: 50, reason: 'Half note (1/4 to 3/4 size) qualifies for 50% value.' },
+  { id: '1044', time: '09:50 AM', denomination: 50, status: 'CHECK WITH UV', payout: 0, reason: 'Flagged for UV / counterfeit verification.' }
+];
+
+const DEFAULT_CHECKS = {
+  dirty: false,
+  tear: false,
+  hole: false,
+  burnt: false,
+  writing: false,
+  uv: false
+};
+
+// --- Helper: Build Defect Highlight Overlay for Uploaded Photos ---
+function generateDefectOverlayUrl(dataUrl, callback) {
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    const W = 320;
+    const H = Math.max(140, Math.round((img.height / Math.max(1, img.width)) * W));
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, W, H);
+    const frame = ctx.getImageData(0, 0, W, H);
+    const d = frame.data;
+
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], b = d[i + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const isDarkDefect = lum < 55;
+      const isStrongWarmStain = r > 115 && g < 110 && b < 85;
+      if (isDarkDefect || isStrongWarmStain) {
+        d[i] = 225;
+        d[i + 1] = 29;
+        d[i + 2] = 72;
+        d[i + 3] = 230;
+      } else {
+        d[i] = Math.round(lum * 0.85 + 30);
+        d[i + 1] = Math.round(lum * 0.88 + 26);
+        d[i + 2] = Math.round(lum * 0.9 + 24);
+        d[i + 3] = 255;
+      }
+    }
+    ctx.putImageData(frame, 0, 0);
+    callback(canvas.toDataURL('image/png'));
+  };
+  img.src = dataUrl;
+}
+
+// --- Plain-English NBE Rule Evaluator ---
+function evaluateNote(denomination, size, checks) {
+  if (checks.uv) {
+    return {
+      status: 'CHECK WITH UV',
+      payout: 0,
+      styleKey: 'review',
+      explanation: 'Hold this note and verify its security features using a UV light or counterfeit detector before accepting.'
+    };
+  }
+
+  if (checks.writing) {
+    return {
+      status: 'UNFIT',
+      payout: 0,
+      styleKey: 'unfit',
+      explanation: 'Political or religious writing/drawings are strictly non-exchangeable (0 ETB value) under NBE guidelines.'
+    };
+  }
+
+  if (size === 'less_quarter') {
+    return {
+      status: 'UNFIT',
+      payout: 0,
+      styleKey: 'unfit',
+      explanation: 'Less than 1/4 of the note remains, so it has no exchange value under NBE policy.'
+    };
+  }
+
+  const issues = [];
+  if (checks.dirty) issues.push('heavy dirt or stains');
+  if (checks.tear) issues.push('a tear longer than 15 mm');
+  if (checks.hole) issues.push('a hole larger than 10 mm²');
+  if (checks.burnt) issues.push('burnt or pest damage');
+
+  if (size === 'half') {
+    return {
+      status: 'EXCHANGEABLE',
+      payout: denomination / 2,
+      styleKey: 'partial',
+      explanation: `Half note (1/4 to 3/4 remaining). Eligible for 50% exchange value (${denomination / 2} ETB) if genuine and serial is visible${issues.length ? ` (also noted: ${issues.join(', ')})` : ''}.`
+    };
+  }
+
+  if (size === 'three_quarter') {
+    return {
+      status: 'EXCHANGEABLE',
+      payout: denomination,
+      styleKey: 'partial',
+      explanation: `3/4 or more of the note remains. Eligible for full exchange (${denomination} ETB) if genuine${issues.length ? ` (also noted: ${issues.join(', ')})` : ''}.`
+    };
+  }
+
+  if (issues.length > 0) {
+    return {
+      status: 'UNFIT',
+      payout: denomination,
+      styleKey: 'unfit',
+      explanation: `Remove from circulation due to ${issues.join(', ')}. Genuine notes like this are eligible for full replacement (${denomination} ETB).`
+    };
+  }
+
+  return {
+    status: 'FIT',
+    payout: denomination,
+    styleKey: 'fit',
+    explanation: 'This note is clean, intact, and meets NBE standards for active recirculation.'
+  };
+}
+
+// --- Friendly Banknote Graphic for Presets ---
+function NoteGraphic({ denomination, defect, highlight }) {
+  const theme = DENOM_COLORS[denomination] || DENOM_COLORS[200];
+  return (
+    <div className={`relative w-full aspect-[2.1/1] rounded-xl border-2 ${theme.border} ${theme.bg} overflow-hidden select-none`}>
+      <div className="absolute inset-0 opacity-20" style={{ backgroundImage: `radial-gradient(${theme.accent} 1px, transparent 1px)`, backgroundSize: '14px 14px' }} />
+      <div className="absolute top-3 left-4">
+        <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">National Bank of Ethiopia</div>
+        <div className={`text-2xl sm:text-3xl font-extrabold ${theme.text}`}>{denomination}</div>
+      </div>
+      <div className="absolute top-3 right-4 text-right">
+        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-white/80 border border-slate-200 text-slate-600">
+          {theme.label}
+        </span>
+      </div>
+      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-full bg-white/70 border border-slate-200 flex flex-col items-center justify-center shadow-sm">
+          <Banknote className={`w-7 h-7 ${theme.text}`} />
+          <span className="text-[9px] font-bold text-slate-600 mt-0.5">ETB</span>
+        </div>
+      </div>
+      <div className="absolute bottom-3 right-4 text-xl sm:text-2xl font-extrabold opacity-70" style={{ color: theme.accent }}>
+        {denomination}
+      </div>
+
+      {highlight && defect && (
+        <div
+          className={`absolute flex items-center justify-center border-2 ${
+            defect.type === 'missing'
+              ? 'bg-slate-200/85 border-dashed border-[#D97706]'
+              : defect.type === 'hole'
+              ? 'rounded-full bg-[#E11D48]/30 border-[#E11D48]'
+              : 'bg-[#E11D48]/25 border-[#E11D48] rounded'
+          }`}
+          style={{ left: defect.x, top: defect.y, width: defect.w, height: defect.h }}
+        >
+          <span className="px-2 py-0.5 rounded-full bg-[#0F2942] text-white text-[10px] font-bold shadow whitespace-nowrap">
+            {defect.label}
+          </span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// --- Main Application ---
+export default function App() {
+  const [tab, setTab] = useState('check'); // 'check' | 'summary'
+  const [denomination, setDenomination] = useState(200);
+  const [noteSize, setNoteSize] = useState('full');
+  const [checks, setChecks] = useState(DEFAULT_CHECKS);
+
+  const [selectedPreset, setSelectedPreset] = useState('preset-200-fit');
+  const [presetDefect, setPresetDefect] = useState(null);
+  const [uploadedImage, setUploadedImage] = useState(null);
+  const [defectImage, setDefectImage] = useState(null);
+  const [viewMode, setViewMode] = useState('original'); // 'original' | 'defects'
+  const [cameraOn, setCameraOn] = useState(false);
+
+  const [logs, setLogs] = useState(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEY);
+      return saved ? JSON.parse(saved) : INITIAL_LOGS;
+    } catch {
+      return INITIAL_LOGS;
+    }
+  });
+  const [notice, setNotice] = useState(null);
+
+  const fileInputRef = useRef(null);
+  const videoRef = useRef(null);
+  const streamRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(logs));
+    } catch {
+      // ignore storage errors
+    }
+  }, [logs]);
+
+  useEffect(() => {
+    return () => {
+      if (streamRef.current) streamRef.current.getTracks().forEach((t) => t.stop());
+    };
+  }, []);
+
+  const verdict = useMemo(() => evaluateNote(denomination, noteSize, checks), [denomination, noteSize, checks]);
+
+  const showNotice = (msg) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 2600);
+  };
+
+  const applyPreset = (preset) => {
+    setSelectedPreset(preset.id);
+    setDenomination(preset.denomination);
+    setNoteSize(preset.size);
+    setChecks({ ...preset.checks });
+    setPresetDefect(preset.defect);
+    setUploadedImage(null);
+    setDefectImage(null);
+    setViewMode(preset.defect ? 'defects' : 'original');
+  };
+
+  const handleFile = (file) => {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      const url = ev.target.result;
+      setUploadedImage(url);
+      setSelectedPreset(null);
+      setPresetDefect(null);
+      setViewMode('original');
+      generateDefectOverlayUrl(url, (overlayUrl) => setDefectImage(overlayUrl));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const startCamera = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+      streamRef.current = stream;
+      setCameraOn(true);
+      setTimeout(() => {
+        if (videoRef.current) videoRef.current.srcObject = stream;
+      }, 100);
+    } catch {
+      showNotice('Camera unavailable. Please upload a photo or use a quick preset.');
+    }
+  };
+
+  const stopCamera = () => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    setCameraOn(false);
+  };
+
+  const capturePhoto = () => {
+    if (!videoRef.current) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = videoRef.current.videoWidth || 640;
+    canvas.height = videoRef.current.videoHeight || 360;
+    canvas.getContext('2d').drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+    const url = canvas.toDataURL('image/png');
+    setUploadedImage(url);
+    setSelectedPreset(null);
+    setPresetDefect(null);
+    setViewMode('original');
+    generateDefectOverlayUrl(url, (overlayUrl) => setDefectImage(overlayUrl));
+    stopCamera();
+    showNotice('Photo captured! Review the condition checklist.');
+  };
+
+  const toggleCheck = (key) => {
+    setChecks((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const resetForm = () => {
+    setChecks({ ...DEFAULT_CHECKS });
+    setNoteSize('full');
+    setSelectedPreset(null);
+    setPresetDefect(null);
+    setUploadedImage(null);
+    setDefectImage(null);
+    setViewMode('original');
+  };
+
+  const saveToSummary = () => {
+    const time = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const entry = {
+      id: String(Math.floor(1000 + Math.random() * 9000)),
+      time,
+      denomination,
+      status: verdict.status,
+      payout: verdict.payout,
+      reason: verdict.explanation
+    };
+    setLogs((prev) => [entry, ...prev]);
+    showNotice(`Saved ${denomination} ETB (${verdict.status}) to Today's Summary.`);
+  };
+
+  const exportCSV = () => {
+    const header = ['ID', 'Time', 'Denomination (ETB)', 'Status', 'Payout (ETB)', 'Reason'];
+    const rows = logs.map((l) => [l.id, `"${l.time}"`, l.denomination, `"${l.status}"`, l.payout, `"${l.reason}"`]);
+    const csv = 'data:text/csv;charset=utf-8,' + [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const a = document.createElement('a');
+    a.href = encodeURI(csv);
+    a.download = `ETB_Cash_Check_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    showNotice('Exported Today’s Summary to CSV.');
+  };
+
+  // Summary Metrics
+  const stats = useMemo(() => {
+    let fit = 0, unfit = 0, exchange = 0, review = 0, totalPayout = 0;
+    const denomData = DENOMINATIONS.map((d) => ({ denom: `${d} ETB`, Fit: 0, Other: 0 }));
+    const denomIndex = {};
+    DENOMINATIONS.forEach((d, idx) => { denomIndex[d] = idx; });
+
+    logs.forEach((l) => {
+      totalPayout += l.payout;
+      const idx = denomIndex[l.denomination];
+      if (l.status === 'FIT') {
+        fit++;
+        if (idx !== undefined) denomData[idx].Fit++;
+      } else if (l.status === 'EXCHANGEABLE') {
+        exchange++;
+        if (idx !== undefined) denomData[idx].Other++;
+      } else if (l.status === 'CHECK WITH UV') {
+        review++;
+        if (idx !== undefined) denomData[idx].Other++;
+      } else {
+        unfit++;
+        if (idx !== undefined) denomData[idx].Other++;
+      }
+    });
+
+    const pieData = [
+      { name: 'Fit', value: fit, color: '#059669' },
+      { name: 'Unfit', value: unfit, color: '#E11D48' },
+      { name: 'Exchangeable', value: exchange, color: '#D97706' },
+      { name: 'UV Check', value: review, color: '#4F46E5' }
+    ].filter((d) => d.value > 0);
+
+    return { total: logs.length, fit, unfitDamaged: unfit + exchange + review, totalPayout, pieData, denomData };
+  }, [logs]);
+
+  const verdictTheme = {
+    fit: { bg: 'bg-[#ECFDF5]', border: 'border-[#A7F3D0]', text: 'text-[#059669]', icon: CheckCircle2 },
+    unfit: { bg: 'bg-[#FFF1F2]', border: 'border-[#FECDD3]', text: 'text-[#E11D48]', icon: XCircle },
+    partial: { bg: 'bg-[#FFFBEB]', border: 'border-[#FDE68A]', text: 'text-[#D97706]', icon: AlertTriangle },
+    review: { bg: 'bg-[#EEF2FF]', border: 'border-[#C7D2FE]', text: 'text-[#4F46E5]', icon: Eye }
+  }[verdict.styleKey];
+  const VerdictIcon = verdictTheme.icon;
+
+  return (
+    <div className="min-h-screen bg-[#F4F7FA] text-[#0F2942] font-sans flex flex-col">
+      {/* Simple Clean White Header */}
+      <header className="sticky top-0 z-30 bg-white border-b border-[#E2E8F0] shadow-xs">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-10 h-10 rounded-xl bg-[#0F2942] flex items-center justify-center shadow-sm">
+              <ShieldCheck className="w-5 h-5 text-[#D97706]" />
+            </div>
+            <div>
+              <h1 className="text-base sm:text-lg font-extrabold tracking-tight text-[#0F2942] leading-tight">
+                ETB Cash Check
+              </h1>
+              <p className="text-[11px] text-slate-500 hidden sm:block">Simple NBE Banknote Fitness Helper</p>
+            </div>
+          </div>
+
+          <div className="flex items-center bg-[#F4F7FA] p-1 rounded-xl border border-[#E2E8F0]">
+            <button
+              onClick={() => setTab('check')}
+              className={`flex items-center gap-1.5 px-3.5 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                tab === 'check' ? 'bg-[#0F2942] text-white shadow-sm' : 'text-slate-600 hover:text-[#0F2942]'
+              }`}
+            >
+              <ClipboardCheck className="w-4 h-4" /> Check Note
+            </button>
+            <button
+              onClick={() => setTab('summary')}
+              className={`flex items-center gap-1.5 px-3.5 sm:px-5 py-2 rounded-lg text-xs sm:text-sm font-semibold transition-all ${
+                tab === 'summary' ? 'bg-[#0F2942] text-white shadow-sm' : 'text-slate-600 hover:text-[#0F2942]'
+              }`}
+            >
+              <BarChart3 className="w-4 h-4" /> Today's Summary
+              <span className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-bold ${tab === 'summary' ? 'bg-[#D97706] text-white' : 'bg-slate-200 text-slate-700'}`}>
+                {logs.length}
+              </span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8">
+        {notice && (
+          <div className="fixed bottom-5 right-5 z-50 bg-[#0F2942] text-white px-4 py-3 rounded-xl shadow-lg text-xs sm:text-sm font-medium flex items-center gap-2">
+            <Check className="w-4 h-4 text-[#D97706]" /> {notice}
+          </div>
+        )}
+
+        {/* TAB 1: CHECK NOTE (Simple 2-Column, 3-Step Flow) */}
+        {tab === 'check' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* LEFT COLUMN: Step 1 (Capture / Choose Note) */}
+            <div className="lg:col-span-6 space-y-6">
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-5 sm:p-6 space-y-5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-7 h-7 rounded-full bg-[#0F2942] text-white text-xs font-bold flex items-center justify-center">1</span>
+                    <h2 className="text-base font-bold text-[#0F2942]">Capture or Choose Note</h2>
+                  </div>
+                  <button
+                    onClick={resetForm}
+                    className="text-xs font-semibold text-slate-500 hover:text-[#0F2942] flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Reset
+                  </button>
+                </div>
+
+                {/* Upload & Camera Buttons */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => handleFile(e.target.files?.[0])}
+                  />
+                  <button
+                    onClick={() => fileInputRef.current?.click()}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => { e.preventDefault(); handleFile(e.dataTransfer.files?.[0]); }}
+                    className="flex flex-col items-center justify-center gap-1.5 py-5 px-4 rounded-xl border-2 border-dashed border-[#CBD5E1] bg-[#F4F7FA] hover:border-[#0F2942] hover:bg-slate-100 transition-all text-center"
+                  >
+                    <Upload className="w-6 h-6 text-[#0F2942]" />
+                    <span className="text-sm font-bold text-[#0F2942]">Upload Photo</span>
+                    <span className="text-[11px] text-slate-500">or drag & drop here</span>
+                  </button>
+
+                  <button
+                    onClick={cameraOn ? stopCamera : startCamera}
+                    className={`flex flex-col items-center justify-center gap-1.5 py-5 px-4 rounded-xl border-2 transition-all ${
+                      cameraOn
+                        ? 'bg-[#FFF1F2] border-[#E11D48] text-[#E11D48]'
+                        : 'bg-[#0F2942] border-[#0F2942] text-white hover:bg-[#163A5C]'
+                    }`}
+                  >
+                    <Camera className="w-6 h-6" />
+                    <span className="text-sm font-bold">{cameraOn ? 'Close Camera' : 'Use Camera'}</span>
+                    <span className={`text-[11px] ${cameraOn ? 'text-[#E11D48]/80' : 'text-slate-300'}`}>
+                      {cameraOn ? 'Stop live view' : 'Scan with phone'}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Live Camera Box */}
+                {cameraOn && (
+                  <div className="rounded-xl overflow-hidden border-2 border-[#0F2942] bg-black space-y-2 p-2">
+                    <video ref={videoRef} autoPlay playsInline className="w-full aspect-video object-cover rounded-lg" />
+                    <button
+                      onClick={capturePhoto}
+                      className="w-full py-2.5 rounded-lg bg-[#D97706] hover:bg-[#B45309] text-white font-bold text-sm flex items-center justify-center gap-2"
+                    >
+                      <Camera className="w-4 h-4" /> Take Photo
+                    </button>
+                  </div>
+                )}
+
+                {/* Image Preview with Simple 2-Button Toggle */}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-500 uppercase tracking-wider">Note Preview</span>
+                    <div className="inline-flex bg-[#F4F7FA] p-1 rounded-lg border border-[#E2E8F0]">
+                      <button
+                        onClick={() => setViewMode('original')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                          viewMode === 'original' ? 'bg-white text-[#0F2942] shadow-xs' : 'text-slate-500'
+                        }`}
+                      >
+                        Original
+                      </button>
+                      <button
+                        onClick={() => setViewMode('defects')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold transition-all ${
+                          viewMode === 'defects' ? 'bg-[#0F2942] text-white shadow-xs' : 'text-slate-500'
+                        }`}
+                      >
+                        Highlight Defects
+                      </button>
+                    </div>
+                  </div>
+
+                  {uploadedImage ? (
+                    <div className="rounded-xl overflow-hidden border border-[#E2E8F0] bg-[#F4F7FA] aspect-[2.1/1] flex items-center justify-center">
+                      <img
+                        src={viewMode === 'defects' && defectImage ? defectImage : uploadedImage}
+                        alt="Scanned banknote"
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+                  ) : (
+                    <NoteGraphic denomination={denomination} defect={presetDefect} highlight={viewMode === 'defects'} />
+                  )}
+                </div>
+
+                {/* 4 Quick-Test Presets */}
+                <div className="space-y-2 pt-1">
+                  <span className="text-xs font-semibold text-slate-500 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-[#D97706]" /> Quick-Test Examples
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    {QUICK_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        onClick={() => applyPreset(preset)}
+                        className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-semibold transition-all ${
+                          selectedPreset === preset.id
+                            ? 'bg-[#0F2942] text-white border-[#0F2942] shadow-xs'
+                            : 'bg-white text-[#0F2942] border-[#E2E8F0] hover:border-[#0F2942]/40'
+                        }`}
+                      >
+                        <span>{preset.name}</span>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${selectedPreset === preset.id ? 'bg-white/15 border-white/30 text-white' : preset.badgeClass}`}>
+                          {preset.badge}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* RIGHT COLUMN: Step 2 (Checklist) + Step 3 (Verdict Card) */}
+            <div className="lg:col-span-6 space-y-6">
+              {/* Step 2: Quick Condition Checklist */}
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm p-5 sm:p-6 space-y-5">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-7 h-7 rounded-full bg-[#0F2942] text-white text-xs font-bold flex items-center justify-center">2</span>
+                  <h2 className="text-base font-bold text-[#0F2942]">Quick Condition Checklist</h2>
+                </div>
+
+                {/* Big Denomination Buttons */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                    Select Denomination (ETB)
+                  </label>
+                  <div className="grid grid-cols-5 gap-2">
+                    {DENOMINATIONS.map((d) => (
+                      <button
+                        key={d}
+                        onClick={() => setDenomination(d)}
+                        className={`py-3 rounded-xl font-extrabold text-sm sm:text-base border-2 transition-all ${
+                          denomination === d
+                            ? 'bg-[#0F2942] border-[#0F2942] text-white shadow-sm'
+                            : 'bg-[#F4F7FA] border-[#E2E8F0] text-[#0F2942] hover:border-[#0F2942]/40'
+                        }`}
+                      >
+                        {d}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Simple Yes/No Toggles */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                    Tap "Yes" if you see any of these:
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {[
+                      { key: 'dirty', label: 'Heavy dirt / stains?' },
+                      { key: 'tear', label: 'Tear longer than 15 mm?' },
+                      { key: 'hole', label: 'Hole larger than 10 mm²?' },
+                      { key: 'burnt', label: 'Burnt or pest damage?' },
+                      { key: 'writing', label: 'Political / religious writing?' },
+                      { key: 'uv', label: 'Needs UV / counterfeit check?' }
+                    ].map((item) => {
+                      const active = checks[item.key];
+                      return (
+                        <button
+                          key={item.key}
+                          onClick={() => toggleCheck(item.key)}
+                          className={`flex items-center justify-between px-3.5 py-3 rounded-xl border-2 text-left text-xs sm:text-sm font-semibold transition-all ${
+                            active
+                              ? item.key === 'uv'
+                                ? 'bg-[#EEF2FF] border-[#4F46E5] text-[#4F46E5]'
+                                : 'bg-[#FFF1F2] border-[#E11D48] text-[#E11D48]'
+                              : 'bg-[#F4F7FA] border-[#E2E8F0] text-[#0F2942] hover:border-slate-300'
+                          }`}
+                        >
+                          <span className="pr-2">{item.label}</span>
+                          <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold shrink-0 ${
+                            active
+                              ? item.key === 'uv'
+                                ? 'bg-[#4F46E5] text-white'
+                                : 'bg-[#E11D48] text-white'
+                              : 'bg-white border border-slate-300 text-slate-500'
+                          }`}>
+                            {active ? 'YES' : 'NO'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Simple Note Size Selector */}
+                <div>
+                  <label className="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
+                    How much of the note is left?
+                  </label>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {NOTE_SIZES.map((s) => (
+                      <button
+                        key={s.id}
+                        onClick={() => setNoteSize(s.id)}
+                        className={`p-3 rounded-xl border-2 text-left transition-all ${
+                          noteSize === s.id
+                            ? 'bg-[#FFFBEB] border-[#D97706] text-[#0F2942]'
+                            : 'bg-white border-[#E2E8F0] text-slate-600 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="text-xs sm:text-sm font-bold text-[#0F2942]">{s.label}</div>
+                        <div className="text-[11px] text-slate-500 mt-0.5">{s.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Step 3: Instant Verdict Card */}
+              <div className={`rounded-2xl border-2 ${verdictTheme.border} ${verdictTheme.bg} shadow-sm p-5 sm:p-6 space-y-4`}>
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-7 h-7 rounded-full bg-[#0F2942] text-white text-xs font-bold flex items-center justify-center">3</span>
+                    <span className="text-xs font-bold uppercase tracking-wider text-slate-600">Instant Result</span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-[11px] font-semibold text-slate-500 block">Estimated Payout</span>
+                    <span className="text-2xl font-extrabold text-[#0F2942]">{verdict.payout} ETB</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <VerdictIcon className={`w-10 h-10 shrink-0 ${verdictTheme.text}`} />
+                  <div className={`text-2xl sm:text-3xl font-black tracking-tight ${verdictTheme.text}`}>
+                    {verdict.status}
+                  </div>
+                </div>
+
+                <p className="text-sm text-[#0F2942]/90 leading-relaxed bg-white/75 rounded-xl p-3.5 border border-white">
+                  {verdict.explanation}
+                </p>
+
+                <button
+                  onClick={saveToSummary}
+                  className="w-full py-3.5 rounded-xl bg-[#0F2942] hover:bg-[#163A5C] text-white font-bold text-sm sm:text-base shadow-md flex items-center justify-center gap-2 transition-all"
+                >
+                  <Plus className="w-5 h-5 text-[#D97706]" /> Save to Today's Summary
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 2: TODAY'S SUMMARY */}
+        {tab === 'summary' && (
+          <div className="space-y-6">
+            {/* 4 Clean KPI Cards */}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm">
+                <span className="text-xs font-semibold text-slate-500">Total Notes Checked</span>
+                <div className="text-3xl font-extrabold text-[#0F2942] mt-1">{stats.total}</div>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#A7F3D0] p-5 shadow-sm">
+                <span className="text-xs font-semibold text-[#059669]">Fit Notes</span>
+                <div className="text-3xl font-extrabold text-[#059669] mt-1">{stats.fit}</div>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#FECDD3] p-5 shadow-sm">
+                <span className="text-xs font-semibold text-[#E11D48]">Unfit / Damaged</span>
+                <div className="text-3xl font-extrabold text-[#E11D48] mt-1">{stats.unfitDamaged}</div>
+              </div>
+              <div className="bg-white rounded-2xl border border-[#FDE68A] p-5 shadow-sm">
+                <span className="text-xs font-semibold text-[#D97706]">Total Exchange Value</span>
+                <div className="text-3xl font-extrabold text-[#0F2942] mt-1">{stats.totalPayout.toLocaleString()} <span className="text-base font-bold text-slate-500">ETB</span></div>
+              </div>
+            </div>
+
+            {/* Charts */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+              <div className="lg:col-span-5 bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm">
+                <h3 className="text-sm font-bold text-[#0F2942] mb-4">Note Status Breakdown</h3>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie data={stats.pieData} dataKey="value" nameKey="name" cx="50%" cy="50%" innerRadius={56} outerRadius={86} paddingAngle={3}>
+                        {stats.pieData.map((entry, idx) => <Cell key={idx} fill={entry.color} />)}
+                      </Pie>
+                      <Tooltip />
+                      <Legend />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+
+              <div className="lg:col-span-7 bg-white rounded-2xl border border-[#E2E8F0] p-5 shadow-sm">
+                <h3 className="text-sm font-bold text-[#0F2942] mb-4">Count by Denomination</h3>
+                <div className="h-64">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={stats.denomData} layout="vertical" margin={{ left: 10, right: 20 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                      <XAxis type="number" allowDecimals={false} stroke="#64748B" fontSize={12} />
+                      <YAxis dataKey="denom" type="category" stroke="#0F2942" fontSize={12} width={65} />
+                      <Tooltip />
+                      <Legend />
+                      <Bar dataKey="Fit" stackId="a" fill="#059669" radius={[0, 0, 0, 0]} />
+                      <Bar dataKey="Other" name="Unfit / Review" stackId="a" fill="#D97706" radius={[0, 6, 6, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              </div>
+            </div>
+
+            {/* Recent Notes Table */}
+            <div className="bg-white rounded-2xl border border-[#E2E8F0] shadow-sm overflow-hidden">
+              <div className="p-4 sm:p-5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm font-bold text-[#0F2942]">Recent Notes Checked</h3>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => { setLogs([]); showNotice('Summary list cleared.'); }}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[#E2E8F0] text-slate-600 hover:text-[#E11D48] hover:border-[#FECDD3] text-xs font-semibold"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" /> Clear List
+                  </button>
+                  <button
+                    onClick={exportCSV}
+                    className="flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#0F2942] hover:bg-[#163A5C] text-white text-xs font-bold shadow-sm"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-[#D97706]" /> Export CSV
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs sm:text-sm border-collapse">
+                  <thead>
+                    <tr className="bg-[#F4F7FA] border-b border-[#E2E8F0] text-[11px] uppercase tracking-wider text-slate-500">
+                      <th className="py-3 px-4">Time</th>
+                      <th className="py-3 px-4">Note</th>
+                      <th className="py-3 px-4">Result</th>
+                      <th className="py-3 px-4">Payout</th>
+                      <th className="py-3 px-4">Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#E2E8F0]">
+                    {logs.length === 0 ? (
+                      <tr>
+                        <td colSpan={5} className="py-10 text-center text-slate-400">
+                          No notes checked yet today. Go to "Check Note" to get started.
+                        </td>
+                      </tr>
+                    ) : (
+                      logs.map((item) => (
+                        <tr key={item.id} className="hover:bg-[#F4F7FA]/60">
+                          <td className="py-3 px-4 text-slate-500 whitespace-nowrap">{item.time}</td>
+                          <td className="py-3 px-4 font-bold text-[#0F2942] whitespace-nowrap">{item.denomination} ETB</td>
+                          <td className="py-3 px-4 whitespace-nowrap">
+                            <span className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                              item.status === 'FIT'
+                                ? 'bg-[#ECFDF5] text-[#059669]'
+                                : item.status === 'EXCHANGEABLE'
+                                ? 'bg-[#FFFBEB] text-[#D97706]'
+                                : item.status === 'CHECK WITH UV'
+                                ? 'bg-[#EEF2FF] text-[#4F46E5]'
+                                : 'bg-[#FFF1F2] text-[#E11D48]'
+                            }`}>
+                              {item.status}
+                            </span>
+                          </td>
+                          <td className="py-3 px-4 font-semibold text-[#0F2942] whitespace-nowrap">{item.payout} ETB</td>
+                          <td className="py-3 px-4 text-slate-600 max-w-md">{item.reason}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </main>
+
+      {/* Clean Minimal Footer */}
+      <footer className="bg-white border-t border-[#E2E8F0] py-3 px-4 sm:px-6 text-center text-xs text-slate-500">
+        <div className="max-w-6xl mx-auto flex items-center justify-center gap-1.5">
+          <Info className="w-3.5 h-3.5 text-[#D97706]" />
+          <span>Always confirm suspected counterfeit notes with a UV light or certified bank detector.</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
+```
